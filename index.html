@@ -937,6 +937,8 @@ async function doLogin(){
   goTab(tabs[0].id);
   // V20: el aviso de Google Chat abre la app con #varianza.
   if(location.hash==='#varianza'&&PUEDE_VARIANZA)goTab('varianza');
+  // V29: el aviso de requerimientos abre la bandeja.
+  if(location.hash==='#requerimientos'&&usr.rol==='encargado')goTab('reque');
   // El historial ya no se dibuja acá: lo carga goTab desde el servidor cuando
   // se abre la pestaña, así no se paga esa lectura si nadie la mira.
   if(usr.rol==='encargado'){initCats();renderProds();renderStk();renderReqs();iniciarPollingBadge();}
