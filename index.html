@@ -261,6 +261,11 @@ select{width:100%;height:44px;border-radius:var(--radius);border:1.5px solid var
 .req-btn.ok{background:#639922}
 .req-btn.no{background:var(--gray-m)}
 .req-btn:disabled{opacity:.4}
+.req-sel{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600}
+.req-sel input{width:20px;height:20px;accent-color:#639922;flex:none}
+.req-card.marcada{border-color:#639922;background:#f6faef}
+.req-bar{position:sticky;top:0;z-index:2;background:#fff;border:1.5px solid var(--border);border-radius:var(--radius);padding:10px 12px;margin-bottom:10px}
+.req-bar .req-actions{margin-top:8px}
 
 /* TOAST */
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#fff;border:1.5px solid var(--border);border-radius:12px;padding:12px 20px;font-size:13px;font-weight:600;opacity:0;transition:opacity .25s;z-index:999;white-space:normal;max-width:calc(100% - 32px);text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.1)}
@@ -811,6 +816,11 @@ function demoPost(payload){
   demoFolio++;
   const pref={crearReq:'R',conteoSalon:'CD',entradaSalon:'E',mermaRegistrar:'MS',conteoArea:(payload.area==='MENAJE'?'CM':'CB')}[payload.op]||({salida:'S',entrada:'E',merma:'M',traspaso:'T',correccion:'C'}[payload.tipo]||'X');
   const folio=pref+'-0'+demoFolio;
+  if(payload.op==='resolverReqs'){
+    const res=(payload.folios||[]).map(f=>{const req=REQS.find(r=>r.folio===f&&r.estado==='PENDIENTE');if(!req)return {status:'error',folioReq:f,msg:f+' ya fue resuelto'};req.estado=payload.decision;req.folioMovimiento=payload.decision==='APROBADO'?'S-0'+(++demoFolio):'';return {status:'ok',folioReq:f,folioMovimiento:req.folioMovimiento,producto:req.producto,cantidad:req.cantidad};});
+    const ok=res.filter(r=>r.status==='ok').length;
+    return {status:'ok',decision:payload.decision,resueltos:ok,fallidos:res.length-ok,resultados:res};
+  }
   if(payload.op==='resolverReq'){
     const req=REQS.find(r=>r.folio===payload.folioReq);
     if(req){req.estado=payload.decision;req.resueltoPor=payload.responsable;req.folioMovimiento=payload.decision==='APROBADO'?'S-0'+demoFolio:'';}
@@ -1355,10 +1365,23 @@ function renderReqs(){
   const resueltos=REQS.filter(r=>r.estado!=='PENDIENTE').slice(0,10);
   let html='';
   if(!pend.length)html+='<div class="empty">Sin requerimientos pendientes 🎉</div>';
+  // V28: selección para aprobar/rechazar en grupo (se conserva al refrescar)
+  reqSel=new Set([...reqSel].filter(f=>pend.some(r=>r.folio===f)));
+  if(pend.length>1){
+    const n=reqSel.size,todos=n===pend.length;
+    html+=`<div class="req-bar">
+      <label class="req-sel"><input type="checkbox" ${todos?'checked':''} onchange="reqSelTodos(this.checked)"> Seleccionar todos (${pend.length})</label>
+      <div class="req-actions">
+        <button class="req-btn ok" ${n?'':'disabled'} onclick="resolverGrupo('APROBADO')"><i class="ti ti-checks"></i> Aprobar ${n||''} seleccionados</button>
+        <button class="req-btn no" ${n?'':'disabled'} onclick="resolverGrupo('RECHAZADO')"><i class="ti ti-x"></i> Rechazar ${n||''}</button>
+      </div>
+    </div>`;
+  }
   pend.forEach(r=>{
-    html+=`<div class="req-card">
+    const marc=reqSel.has(r.folio);
+    html+=`<div class="req-card${marc?' marcada':''}">
       <div class="hist-top">
-        <span class="hist-prod"><span class="folio-tag">${esc(r.folio)}</span>${esc(r.producto)}</span>
+        <span class="hist-prod">${pend.length>1?`<label class="req-sel" style="display:inline-flex;margin-right:6px"><input type="checkbox" ${marc?'checked':''} onchange="reqSelUno('${esc(r.folio)}',this.checked)"></label>`:''}<span class="folio-tag">${esc(r.folio)}</span>${esc(r.producto)}</span>
         <span class="badge pendiente">PENDIENTE · ${r.cantidad} ${esc(r.unidad||'und')}</span>
       </div>
       <div class="hist-meta">${esc(r.fecha)} ${esc(r.hora)} · Solicita: <b>${esc(r.solicitante)}</b></div>
@@ -1382,6 +1405,39 @@ function renderReqs(){
     });
   }
   el.innerHTML=html;
+}
+let reqSel=new Set();
+function reqSelUno(folio,on){if(on)reqSel.add(folio);else reqSel.delete(folio);renderReqs();}
+function reqSelTodos(on){reqSel=new Set(on?REQS.filter(r=>r.estado==='PENDIENTE').map(r=>r.folio):[]);renderReqs();}
+async function resolverGrupo(decision){
+  const folios=REQS.filter(r=>r.estado==='PENDIENTE'&&reqSel.has(r.folio)).map(r=>r.folio);
+  if(!folios.length){toast('Marca al menos un requerimiento','warn');return;}
+  const lista=REQS.filter(r=>folios.includes(r.folio)).map(r=>`• ${r.folio} ${r.producto} × ${r.cantidad}`).join('\n');
+  const verbo=decision==='APROBADO'?'APROBAR y dar SALIDA a':'RECHAZAR';
+  let obs='';
+  while(true){
+    obs=prompt(`Vas a ${verbo} ${folios.length} requerimientos:\n${lista}\n\nObservación para todos (obligatoria, mín. ${OBS_MIN} letras):`,obs||'');
+    if(obs===null){toast('No se registró — siguen pendientes','warn');return;}
+    if(obsValida(obs))break;
+    toast(obsProblema(obs),'warn');
+  }
+  document.querySelectorAll('.req-btn').forEach(b=>{b.disabled=true;});
+  toast(`Registrando ${folios.length}...`,'warn');
+  try{
+    const j=await postOp({op:'resolverReqs',folios,decision,observacion:obs.trim()});
+    if(j.status==='ok'){
+      const malos=(j.resultados||[]).filter(r=>r.status!=='ok');
+      toast(`${j.resueltos} ${decision==='APROBADO'?'aprobados con su salida':'rechazados'}`+(malos.length?` · ${malos.length} no: ${malos.map(r=>r.msg).join(' / ')}`:''),malos.length?'warn':'ok');
+      if(decision==='APROBADO'){
+        (j.resultados||[]).forEach(r=>{if(r.status==='ok'&&r.producto){const p=stk.find(x=>x.nombre===r.producto);if(p)p.s=Math.max(0,p.s-(Number(r.cantidad)||0));}});
+        renderStk();
+      }
+      reqSel=new Set();
+    }else toast(j.msg||'No se pudo resolver','err');
+  }catch(e){
+    toast('Error de conexión — revisa la bandeja antes de reintentar','err');
+  }
+  cargarReqs(false);
 }
 async function resolverReq(folio,decision){
   const verbo=decision==='APROBADO'?'aprobar y registrar la SALIDA':'rechazar';
