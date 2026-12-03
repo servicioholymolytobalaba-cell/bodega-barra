@@ -552,6 +552,25 @@ select{width:100%;height:44px;border-radius:var(--radius);border:1.5px solid var
        de escribir el número, para no influir el conteo. -->
   <div id="tab-bodega" class="tab-body" style="display:none">
     <div class="banner banner-ok"><i class="ti ti-building-warehouse"></i> Conteo de bodega — tu conteo pasa a ser el stock real</div>
+    <!-- V30: cierre de barriles del domingo (llenos + % del pinchado por línea).
+         No toca el kardex: con esto se calcula la semana y el lunes va al Chat. -->
+    <div class="cnt-card" id="barc-card" style="display:none;margin-bottom:12px">
+      <div class="cnt-head" onclick="toggleBarc()" style="cursor:pointer">
+        <span class="cnt-name"><i class="ti ti-beer"></i> Cierre de barriles · domingo al cierre</span>
+        <span class="cnt-prev" id="barc-ult"></span>
+      </div>
+      <div id="barc-body" style="display:none">
+        <div class="cnt-progress" style="text-align:left">Por línea: barriles <b>llenos</b> (bodega + cava) y cuánto queda en el barril <b>pinchado</b>. Si pinchaste uno después del conteo de la tarde, réstalo de los llenos.</div>
+        <div id="barc-lineas"></div>
+        <div class="sec-lbl">Observación <span class="req-star">* obligatoria</span></div>
+        <textarea class="note-inp" id="nota-barc" maxlength="500" oninput="actualizarBtnBarc()">Cierre de barriles del domingo</textarea>
+        <button class="btn-conf teal" id="btn-barc" onclick="guardarCierreBarriles()" disabled>
+          <i class="ti ti-device-floppy"></i> Guardar cierre de barriles
+        </button>
+        <div id="sending-barc" class="sending" style="display:none"><i class="ti ti-loader"></i> Guardando...</div>
+        <div id="barc-result"></div>
+      </div>
+    </div>
     <div class="cnt-progress">Cuenta solo los productos que quieras. Al guardar, el kardex queda igual a lo contado y las salidas siguen descontando desde ahí.</div>
     <div class="search-wrap">
       <i class="ti ti-search s-ico"></i>
@@ -802,6 +821,7 @@ function demoPost(payload){
     const rolesArea={BARRA:['bartender','encargado'],MENAJE:['garzon','encargado']};
     return {status:'ok',areas:DEMO_INV_AREAS.filter(a=>(rolesArea[a.area]||[]).includes(usr&&usr.rol))};
   }
+  if(payload.op==='cierreBarriles')return {status:'ok',folio:'BC-0'+(++demoFolio),enviado:false};
   if(payload.op==='ajusteConteoBodega'){
     const detalle=(payload.items||[]).map(it=>{const p=stk.find(x=>x.nombre===it.producto)||{s:0};return {producto:it.producto,kardex:p.s,contado:it.contado,diferencia:Math.round((it.contado-p.s)*1000)/1000};});
     const aj=detalle.filter(f=>f.diferencia!==0).length;
@@ -916,7 +936,8 @@ async function doLogin(){
   // El servidor ya devolvió el panel dentro de la misma respuesta del login:
   // un solo viaje en vez de dos. Con el arranque en frío de Apps Script eso
   // era la mitad de la espera al entrar.
-  if(DEMO){salonCargado=true;pedCargado=true;PUEDE_BODEGA=usr.rol==='encargado';}
+  if(DEMO){salonCargado=true;pedCargado=true;PUEDE_BODEGA=usr.rol==='encargado';
+    BARC={lineas:[{linea:'Heineken',kardex:4},{linea:'Corta Corriente',kardex:2},{linea:'Calafate',kardex:0},{linea:'Entrenubes',kardex:2},{linea:'Kross Golden',kardex:0}],ultimo:null};}
   else if(r.salon||r.stock||r.consumo){aplicarPanel(r);}
   else{
     e.textContent='Cargando tus datos...';           // respaldo por si el servidor es antiguo
@@ -969,6 +990,7 @@ function aplicarPanel(p){
   if(p.conteoAreas&&p.conteoAreas.status==='ok'){INV.areas=p.conteoAreas.areas||[];invCargado=true;}
   PUEDE_BODEGA=!!p.puedeContarBodega;
   PUEDE_VARIANZA=!!p.puedeVerVarianza;
+  BARC=p.barriles||null;BARC_V={};   // V30
 }
 
 // El badge de requerimientos se refresca solo cada 75 s mientras haya
@@ -993,7 +1015,7 @@ function logout(){
   CONTEOS=null;conteosCargado=false;chAbierto={};
   INV={areas:[]};invCargado=false;invArea=null;
   INVH=null;invhCargado=false;invhAbierto={};invModo='contar';
-  PUEDE_BODEGA=false;BOD={};bodCat='';PUEDE_VARIANZA=false;VARZ=null;VARZ_HIST=[];varhAbierto={};setConsVista('consumo');
+  PUEDE_BODEGA=false;BOD={};bodCat='';BARC=null;BARC_V={};barcAbierto=false;PUEDE_VARIANZA=false;VARZ=null;VARZ_HIST=[];varhAbierto={};setConsVista('consumo');
   document.getElementById('bod-list').innerHTML='';document.getElementById('bod-result').innerHTML='';document.getElementById('nota-bod').value='';
   document.getElementById('inv-hist').innerHTML='';
   document.getElementById('inv-items').innerHTML='';   // los números de uno no quedan para el siguiente
@@ -1044,7 +1066,7 @@ function goTab(t){
     if(!salonCargado)cargarSalon();
     else if(!document.getElementById('cnt-bebidas').querySelector('.cnt-inp'))renderConteo();
   }
-  if(t==='bodega')renderBodega();
+  if(t==='bodega'){renderBodega();renderBarc();}
   if(t==='inventario'){
     const esEnc=usr.rol==='encargado';
     document.getElementById('inv-modo').style.display=esEnc?'grid':'none';
@@ -1629,6 +1651,84 @@ async function guardarConteo(){
     // Los números siguen en pantalla: se puede reintentar sin recontar
     document.getElementById('btn-cnt').disabled=false;
     toast(msgErr||'No se pudo guardar — tus números siguen aquí, reintenta','err');
+  }
+}
+
+// ============================================================
+// CIERRE DE BARRILES (V30) — solo Jorge y Angela, domingo al cierre
+// ============================================================
+// BARC = lo que manda el servidor ({lineas:[{linea,kardex}], ultimo});
+// BARC_V = lo tecleado por línea {llenos, pct}. El % se elige con botones de
+// 10 en 10 (rápido con el pulgar); nada viene marcado para obligar a mirarlo.
+let BARC=null, BARC_V={}, barcAbierto=false;
+const BARC_PCTS=[0,10,20,30,40,50,60,70,80,90,100];
+function toggleBarc(){barcAbierto=!barcAbierto;renderBarc();}
+function renderBarc(){
+  const card=document.getElementById('barc-card');
+  if(!PUEDE_BODEGA||!BARC){card.style.display='none';return;}
+  card.style.display='block';
+  document.getElementById('barc-ult').textContent=BARC.ultimo?`último: ${BARC.ultimo.fecha} · ${BARC.ultimo.quien}`:'sin cierres aún';
+  document.getElementById('barc-body').style.display=barcAbierto?'block':'none';
+  if(!barcAbierto)return;
+  document.getElementById('barc-lineas').innerHTML=BARC.lineas.map((l,i)=>{
+    const v=BARC_V[l.linea]||{};
+    const llenos=v.llenos!==undefined?v.llenos:(l.kardex!=null?String(l.kardex):'');
+    return `<div class="cnt-card" style="margin:8px 0">
+      <div class="cnt-head"><span class="cnt-name">${esc(l.linea)}</span><span class="cnt-prev">kardex: ${l.kardex!=null?esc(l.kardex):'—'} llenos</span></div>
+      <div class="cnt-inputs solo"><div><div class="cnt-lbl">Llenos (bodega + cava)</div>
+        <input type="text" inputmode="numeric" class="cnt-inp${v.llenos!==undefined?' done':''}" value="${esc(llenos)}" oninput="barcLlenos(${i},this.value)"></div></div>
+      <div class="cnt-lbl" style="margin-top:6px">Queda en el barril pinchado</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">${BARC_PCTS.map(p=>
+        `<div class="chip${v.pct===p?' active':''}" onclick="barcPct(${i},${p})">${p}%</div>`).join('')}</div>
+    </div>`;}).join('');
+  actualizarBtnBarc();
+}
+function barcLlenos(i,val){
+  const l=BARC.lineas[i];if(!l)return;
+  BARC_V[l.linea]={...(BARC_V[l.linea]||{}),llenos:String(val).trim()};
+  actualizarBtnBarc();
+}
+function barcPct(i,p){
+  const l=BARC.lineas[i];if(!l)return;
+  BARC_V[l.linea]={...(BARC_V[l.linea]||{}),pct:p};
+  renderBarc();
+}
+// Arma lo que se manda; los llenos sin tocar valen lo del kardex.
+function barcItems(){
+  const lineas=[],faltan=[];
+  (BARC?BARC.lineas:[]).forEach(l=>{
+    const v=BARC_V[l.linea]||{};
+    const t=v.llenos!==undefined?v.llenos:(l.kardex!=null?String(l.kardex):'');
+    const n=/^\d{1,2}$/.test(t)?Number(t):null;
+    if(n===null||v.pct===undefined){faltan.push(l.linea);return;}
+    lineas.push({linea:l.linea,llenos:n,pct:v.pct});
+  });
+  return {lineas,faltan};
+}
+function actualizarBtnBarc(){
+  const {faltan}=barcItems();
+  document.getElementById('btn-barc').disabled=!!faltan.length||!obsValida(document.getElementById('nota-barc').value);
+}
+async function guardarCierreBarriles(){
+  if(!PUEDE_BODEGA){toast('No tienes acceso al cierre de barriles','err');return;}
+  const {lineas,faltan}=barcItems();
+  const obs=document.getElementById('nota-barc').value.trim();
+  if(faltan.length){toast('Falta completar: '+faltan.join(', '),'err');return;}
+  if(!obsValida(obs)){toast(obsProblema(obs),'err');return;}
+  if(!confirm('Cierre de barriles:\n'+lineas.map(l=>`${l.linea}: ${l.llenos} llenos · pinchado ${l.pct}%`).join('\n')+'\n\n¿Guardar?'))return;
+  document.getElementById('btn-barc').disabled=true;
+  document.getElementById('sending-barc').style.display='flex';
+  let j=null;
+  try{j=await postOp({op:'cierreBarriles',lineas,observacion:obs});}catch(e){j=null;}
+  document.getElementById('sending-barc').style.display='none';
+  if(j&&j.status==='ok'){
+    BARC.ultimo={folio:j.folio,fecha:new Date().toLocaleString('es-CL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace(',',''),quien:usr.nombre};
+    BARC_V={};barcAbierto=false;renderBarc();
+    document.getElementById('barc-result').innerHTML='';
+    toast(`${j.folio} · cierre guardado · `+(j.enviado?'resultado enviado al Chat':'el resultado sale el lunes 10:00 al Chat'),'ok');
+  }else{
+    actualizarBtnBarc();
+    toast((j&&j.msg)||'No se pudo guardar — tus números siguen aquí, reintenta','err');
   }
 }
 
