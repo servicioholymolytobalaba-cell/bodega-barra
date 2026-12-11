@@ -600,6 +600,12 @@ select{width:100%;height:44px;border-radius:var(--radius);border:1.5px solid var
     <div class="banner banner-ok">
       <i class="ti ti-scale"></i> Lo que salió del inventario contra lo vendido en Justo
     </div>
+    <!-- V32: agrupado por área -->
+    <div class="ped-switch" style="grid-template-columns:1fr 1fr 1fr">
+      <button class="ped-tab activa" id="vv-bebidas" onclick="setVarVista('bebidas')">🥤 Bebidas</button>
+      <button class="ped-tab" id="vv-cerveza" onclick="setVarVista('cerveza')">🍺 Cerveza</button>
+      <button class="ped-tab" id="vv-barra" onclick="setVarVista('barra')">🍸 Barra</button>
+    </div>
     <div id="varianza-body"><div class="empty">Cargando...</div></div>
     <div id="varianza-hist"></div>
   </div>
@@ -643,7 +649,7 @@ select{width:100%;height:44px;border-radius:var(--radius);border:1.5px solid var
     <button class="pdf-btn" onclick="abrirInforme()" id="btn-informe">
       <i class="ti ti-file-text"></i> Generar informe semanal PDF
     </button>
-    <button class="pdf-btn" onclick="descargar()" style="border-color:#9FE1CB;color:#085041">
+    <button class="pdf-btn" onclick="descargar()" id="btn-descargar" style="border-color:#9FE1CB;color:#085041">
       <i class="ti ti-download"></i> Descargar movimientos del día
     </button>
     <div id="stk-list"></div>
@@ -747,6 +753,12 @@ const TABS_POR_ROL={
     {id:'inventario',label:'Conteo',icon:'ti-list-check'},
     {id:'pedidos',label:'Pedidos',icon:'ti-shopping-cart'},
     {id:'historial',label:'Historial',icon:'ti-list'}
+  ],
+  // V33: directores, solo lectura (el servidor rechaza cualquier registro).
+  director:[
+    {id:'varianza',label:'Varianza',icon:'ti-scale'},
+    {id:'stock',label:'Stock',icon:'ti-chart-bar'},
+    {id:'consumo',label:'Consumo',icon:'ti-trending-down'}
   ],
   garzon:[
     {id:'conteo',label:'Conteo',icon:'ti-clipboard-check'},
@@ -963,6 +975,8 @@ async function doLogin(){
   // El historial ya no se dibuja acá: lo carga goTab desde el servidor cuando
   // se abre la pestaña, así no se paga esa lectura si nadie la mira.
   if(usr.rol==='encargado'){initCats();renderProds();renderStk();renderReqs();iniciarPollingBadge();}
+  if(usr.rol==='director')renderStk();   // V33
+  {const b=document.getElementById('btn-descargar');if(b)b.style.display=usr.rol==='director'?'none':'';}   // V33: sus movimientos del día no existen
 }
 
 // Vuelca la respuesta de op:'panel' al estado local
@@ -1015,7 +1029,7 @@ function logout(){
   CONTEOS=null;conteosCargado=false;chAbierto={};
   INV={areas:[]};invCargado=false;invArea=null;
   INVH=null;invhCargado=false;invhAbierto={};invModo='contar';
-  PUEDE_BODEGA=false;BOD={};bodCat='';BARC=null;BARC_V={};barcAbierto=false;PUEDE_VARIANZA=false;VARZ=null;VARZ_HIST=[];varhAbierto={};setConsVista('consumo');
+  PUEDE_BODEGA=false;BOD={};bodCat='';BARC=null;BARC_V={};barcAbierto=false;PUEDE_VARIANZA=false;VARZ=null;VARZ_HIST=[];VARZ_CER=[];VARZ_VISTA='bebidas';varhAbierto={};setConsVista('consumo');
   document.getElementById('bod-list').innerHTML='';document.getElementById('bod-result').innerHTML='';document.getElementById('nota-bod').value='';
   document.getElementById('inv-hist').innerHTML='';
   document.getElementById('inv-items').innerHTML='';   // los números de uno no quedan para el siguiente
@@ -2238,14 +2252,19 @@ function setConsVista(v){
 // ---------- VARIANZA (V20) ----------
 // El servidor arma UN reporte diario (bebidas de hoy + barra de anoche) a la
 // hora fijada y lo manda a Google Chat. Acá solo se lee el último reporte.
-let VARZ=null, VARZ_HORA='14:00', VARZ_HIST=[], varhAbierto={};
+let VARZ=null, VARZ_HORA='14:00', VARZ_HIST=[], varhAbierto={}, VARZ_CER=[], VARZ_VISTA='bebidas';
+function setVarVista(v){
+  VARZ_VISTA=v;
+  ['bebidas','cerveza','barra'].forEach(x=>document.getElementById('vv-'+x).classList.toggle('activa',x===v));
+  if(VARZ||VARZ_CER.length){renderVarianza();renderVarianzaHist();}
+}
 async function cargarVarianza(){
   const el=document.getElementById('varianza-body');
   if(!VARZ)el.innerHTML='<div class="empty"><i class="ti ti-loader spin"></i> Cargando varianza...</div>';
   try{
     const d=await postOp({op:'varianza'});
     if(d.status!=='ok')throw new Error(d.msg||'Error');
-    VARZ=d.reporte;VARZ_HORA=d.horaReporte||VARZ_HORA;VARZ_HIST=d.historial||[];renderVarianza();renderVarianzaHist();
+    VARZ=d.reporte;VARZ_HORA=d.horaReporte||VARZ_HORA;VARZ_HIST=d.historial||[];VARZ_CER=d.cerveza||[];renderVarianza();renderVarianzaHist();
   }catch(e){
     el.innerHTML='<div class="empty">No se pudo cargar.<br><button class="retry-btn" onclick="cargarVarianza()">↻ Reintentar</button></div>';
   }
@@ -2280,11 +2299,13 @@ function seccionVarianza(r,titulo){
 function varhToggle(k){varhAbierto[k]=!varhAbierto[k];renderVarianzaHist();}
 function renderVarianzaHist(){
   const el=document.getElementById('varianza-hist');
-  if(!VARZ_HIST.length){el.innerHTML='';return;}
-  const dias=[...new Set(VARZ_HIST.map(r=>r.dia))].sort().reverse();
+  if(VARZ_VISTA==='cerveza'){el.innerHTML=renderCervezaHist();return;}
+  const HIST=VARZ_HIST.filter(r=>(r.area==='Barra')===(VARZ_VISTA==='barra'));
+  if(!HIST.length){el.innerHTML='';return;}
+  const dias=[...new Set(HIST.map(r=>r.dia))].sort().reverse();
   let h='<div style="font-size:13px;font-weight:800;margin:20px 0 8px">🗓️ Historial</div>';
   dias.forEach(d=>{
-    const del=VARZ_HIST.filter(r=>r.dia===d);
+    const del=HIST.filter(r=>r.dia===d);
     h+=`<div style="font-size:11.5px;font-weight:700;color:var(--text2);margin:10px 0 5px;text-transform:capitalize">${dLargo(d)}</div>`;
     del.forEach(r=>{
       const k=r.area+'|'+r.dia, ab=!!varhAbierto[k];
@@ -2302,13 +2323,58 @@ function renderVarianzaHist(){
   });
   el.innerHTML=h;
 }
+// V32: cerveza = rendimiento semanal de barriles (lo mismo que llega al Chat el lunes).
+function cerFecha(t){const [d,h]=String(t).split(' ');const p=d.split('-');return p[2]+'-'+p[1]+(h?' '+h:'');}
+function cerPct(v,s){return s>0?Math.round(v/s*100):null;}
+function cerColor(p){return p===null?'var(--text3)':p>=92?'#15803D':p>=90?'#B45309':'#B91C1C';}
+function cerTotales(w){
+  const sal=w.lineas.reduce((t,x)=>t+Math.max(0,x.salio),0),ven=w.lineas.reduce((t,x)=>t+x.vendido,0);
+  return {sal,ven,p:cerPct(ven,sal)};
+}
+function cerLineas(w){
+  return '<div class="ch-card">'+w.lineas.map(x=>{
+    const p=x.rend!=null?Math.round(x.rend*100):cerPct(x.vendido,x.salio);
+    const leve=x.estado==='cuadra'&&x.dif<0;
+    const pill=x.estado==='cuadra'?`<span class="var-pill vp-cuadra">${leve?'~100':p}%</span>`:
+      x.estado==='falta'?`<span class="var-pill vp-falta">${p===null?'—':p+'%'}</span>`:`<span class="var-pill vp-sobra">${p===null?'—':p+'%'}</span>`;
+    return `<div class="var-row"><span>${esc(x.linea)}<br><span class="d">salieron ${varNum(x.salio)} L · Justo ${varNum(x.vendido)} L${x.dif>0?' · diferencia '+varNum(x.dif)+' L':''}</span></span>${pill}</div>`;
+  }).join('')+'</div>';
+}
+function renderCerveza(){
+  if(!VARZ_CER.length)return '<div class="empty">Todavía no hay semanas cerradas. El rendimiento sale el lunes a las 10:00 con el cierre de barriles del domingo.</div>';
+  const w=VARZ_CER[0],t=cerTotales(w);
+  return `<div style="font-size:13px;font-weight:800;margin:14px 0 8px">🍺 Rendimiento de cerveza</div>
+  <div class="var-res"><div class="n" style="color:${cerColor(t.p)}">${t.p===null?'—':t.p+'%'}</div>
+    <div class="s">Semana ${esc(cerFecha(w.desde))} al ${esc(cerFecha(w.hasta))}<br>salieron ${varNum(Math.round(t.sal*10)/10)} L · vendidos en Justo ${varNum(Math.round(t.ven*10)/10)} L</div></div>`+
+  cerLineas(w)+
+  `<div style="font-size:11px;color:var(--text3);line-height:1.5">De los litros que salieron de los barriles, cuántos aparecen vendidos en Justo. Meta: 92% o más.<br>
+  <b>Bajo la meta</b>: puede ser merma (espuma, presión, purga), schop no registrado en Justo o medición del barril pinchado. ${esc(w.cierres)}</div>`;
+}
+function renderCervezaHist(){
+  const ant=VARZ_CER.slice(1);
+  if(!ant.length)return '';
+  let h='<div style="font-size:13px;font-weight:800;margin:20px 0 8px">🗓️ Semanas anteriores</div>';
+  ant.forEach(w=>{
+    const k='cer|'+w.hasta,ab=!!varhAbierto[k],t=cerTotales(w);
+    const rev=w.lineas.filter(x=>x.estado!=='cuadra');
+    h+=`<div class="ch-card"><div class="ch-head" onclick="varhToggle('${esc(k)}')">
+      <div style="min-width:0"><div class="ch-fecha">${esc(cerFecha(w.desde).slice(0,5))} al ${esc(cerFecha(w.hasta).slice(0,5))}</div>
+      <div class="ch-meta">${rev.length?rev.map(x=>esc(x.linea)+' '+(x.rend!=null?Math.round(x.rend*100)+'%':'')).join(', '):'todas las líneas cuadran'}</div></div>
+      <span class="var-pill" style="background:#fff;border:1.5px solid ${cerColor(t.p)};color:${cerColor(t.p)}">${t.p===null?'—':t.p+'%'}</span></div>`;
+    if(ab)h+=cerLineas(w);
+    h+='</div>';
+  });
+  return h;
+}
 function renderVarianza(){
   const el=document.getElementById('varianza-body');
+  ['bebidas','cerveza','barra'].forEach(x=>{const b=document.getElementById('vv-'+x);if(b)b.classList.toggle('activa',x===VARZ_VISTA);});
+  if(VARZ_VISTA==='cerveza'){el.innerHTML=renderCerveza();return;}
   const r=VARZ;
   if(!r){el.innerHTML=`<div class="empty">Todavía no hay reporte. Sale solo todos los días a las ${esc(VARZ_HORA)} y llega al espacio de Google Chat.</div>`;return;}
   const hoy=new Date().toLocaleDateString('en-CA',{timeZone:'America/Santiago'});
   el.innerHTML=`<div style="font-size:11.5px;color:var(--text3)">${r.dia!==hoy?'<b style="color:#B91C1C">El reporte de hoy aún no sale</b> (sale a las '+esc(VARZ_HORA)+'). Último: ':'Reporte de '}${dLargo(r.dia)} · ${esc(r.hora)}</div>`+
-    seccionVarianza(r.bebidas,'🥤 Bebidas del salón')+seccionVarianza(r.barra,'🍸 Barra (8 ítems)');
+    (VARZ_VISTA==='barra'?seccionVarianza(r.barra,'🍸 Barra (8 ítems)'):seccionVarianza(r.bebidas,'🥤 Bebidas del salón'));
 }
 
 async function cargarConteos(){
@@ -2561,11 +2627,11 @@ function renderStk(){
   const cats=[...new Set(stk.map(p=>p.cat))];
   html+=`<div class="stk-cat-lbl" style="margin-top:16px;color:var(--coral)">🍸 Barra — Stock actual</div>`;
   html+=cats.map(c=>`
-    <div class="stk-cat-lbl">${c}</div>
+    <div class="stk-cat-lbl">${esc(c)}</div>
     ${stk.filter(p=>p.cat===c).map(p=>`
       <div class="stk-row">
         <span class="stk-nombre">${esc(p.nombre)}</span>
-        <span class="stk-qty ${p.s===0?'s-zero':'s-ok'}">${p.s} ${p.unidad}</span>
+        <span class="stk-qty ${p.s===0?'s-zero':'s-ok'}">${p.s} ${esc(p.unidad)}</span>
       </div>`).join('')}`).join('');
   document.getElementById('stk-list').innerHTML=html;
 }
@@ -2914,7 +2980,7 @@ function renderPedidos(){
 }
 
 async function abrirInforme() {
-  if(!usr || usr.rol !== 'encargado') { toast('Solo encargados pueden generar el informe','err'); return; }
+  if(!usr || (usr.rol !== 'encargado' && usr.rol !== 'director')) { toast('Solo encargados y directores pueden generar el informe','err'); return; }
   const numActual = parseInt(SEMANA_ACTUAL.replace('S',''), 10) || 27;
   const respuesta = prompt('¿Informe de qué semana? (ej: S27)\nSemana actual: ' + SEMANA_ACTUAL, SEMANA_ACTUAL);
   if(respuesta === null) return;
