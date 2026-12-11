@@ -2285,14 +2285,19 @@ function seccionVarianza(r,titulo){
     <div class="s">${esBarra?'Cierre':'Conteo'} del ${dLargo(r.dia)} ${esc(r.conteoHora)}<br>contra el del ${dLargo(r.base)} ${esc(r.baseHora)}</div>
   </div>`;
   const pill=f=>f.estado==='cuadra'?'<span class="var-pill vp-cuadra">cuadra</span>':
+    f.compensa?`<span class="var-pill vp-cuadra">↔️ ${f.estado==='falta'?'faltan':'sobran'} ${varNum(Math.abs(f.dif))}</span>`:
     f.estado==='falta'?`<span class="var-pill vp-falta">faltan ${varNum(Math.abs(f.dif))}</span>`:`<span class="var-pill vp-sobra">sobran ${varNum(Math.abs(f.dif))}</span>`;
+  // V35: pistas automáticas ("Posible: …") también en la app, no solo en el Chat.
+  const pistas=f=>f.estado!=='cuadra'&&Array.isArray(f.pistas)&&f.pistas.length?
+    `<span class="d" style="display:block;margin-top:3px;color:#92400E">💡 Posible: ${f.pistas.map(esc).join('; ')}</span>`:'';
   h+='<div class="ch-card">'+r.productos.map(f=>`<div class="var-row">
-    <span>${esc(f.producto)}<br><span class="d">${f.inicial}${f.entradas?' + '+f.entradas+' llegada':''}${f.mermas?' − '+f.mermas+' merma':''} − ${f.final} = salió ${varNum(f.fisico)} · Justo ${varNum(f.vendido)}</span></span>
+    <span>${esc(f.producto)}<br><span class="d">${f.inicial}${f.entradas?' + '+f.entradas+' llegada':''}${f.mermas?' − '+f.mermas+' merma':''} − ${f.final} = salió ${varNum(f.fisico)} · Justo ${varNum(f.vendido)}</span>${pistas(f)}</span>
     ${pill(f)}</div>`).join('')+
     r.noContados.map(p=>`<div class="var-row"><span>${esc(p)}</span><span class="var-pill vp-no">sin contar</span></div>`).join('')+'</div>';
   if(revisar.length)h+=`<div style="font-size:11px;color:var(--text3);line-height:1.5">
     <b>Falta</b>: salió más de lo vendido → recontar; si se confirma, revisar mermas o cortesías sin registrar.<br>
-    <b>Sobra</b>: salió menos de lo vendido → ${esBarra?'reposición desde bodega no registrada.':'llegada sin registrar o caja no vista en el conteo anterior.'}</div>`;
+    <b>Sobra</b>: salió menos de lo vendido → ${esBarra?'reposición desde bodega no registrada.':'llegada sin registrar o caja no vista en el conteo anterior.'}<br>
+    <b>↔️</b>: compensa la diferencia del día anterior; sumando los dos días cuadra, no requiere acción.</div>`;
   return head(h);
 }
 // Historial: un renglón por día y área (el último cálculo de ese día);
