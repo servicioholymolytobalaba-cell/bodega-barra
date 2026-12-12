@@ -1536,7 +1536,9 @@ function renderConteo(){
   const cubiertos=SALON.maestro.filter(m=>m.categoria==='Cubierto');
   const prev=p=>{
     const u=SALON.ultimo[p];
-    return u?`Último: ${u.total} (${u.fecha})`:'Sin conteo previo';
+    // V36: el garzón cuenta a ciegas (no recibe la cantidad anterior).
+    if(u&&u.total==null)return `Último conteo: ${esc(u.fecha)}${u.hora?' '+esc(u.hora):''}`;
+    return u?`Último: ${esc(u.total)} (${esc(u.fecha)})`:'Sin conteo previo';
   };
   // Aviso si HOY ya se guardó un conteo (el nuevo lo reemplaza en el cálculo)
   const hoyStr=new Date().toLocaleDateString('es-CL',{day:'2-digit',month:'2-digit'});
