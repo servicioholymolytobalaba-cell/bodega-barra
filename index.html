@@ -938,7 +938,7 @@ async function doLogin(){
     r=u?{status:'ok',nombre:u.nombre,rol:u.rol}:{status:'error',msg:'Nombre o PIN incorrecto'};
   }else{
     try{
-      const resp=await fetch(SCRIPT_URL,{method:'POST',body:JSON.stringify({op:'login',nombre,pin})});
+      const resp=await fetch(SCRIPT_URL,{method:'POST',body:JSON.stringify(conEquipo({op:'login',nombre,pin}))});
       r=await resp.json();
     }catch(err){r={status:'error',msg:'Sin conexión — reintenta'};}
   }
@@ -1019,8 +1019,37 @@ function iniciarPollingBadge(){
   },75000);
 }
 
-function logout(){
-  if(usr&&!confirm('¿Cerrar la sesión de '+usr.nombre+'?'))return;
+// V37: la sesión se cierra sola tras INACT_MIN minutos sin tocar la app. Antes
+// quedaba abierta para siempre en un celular o PC compartido. Escribir en un
+// conteo, tocar o hacer scroll cuenta como uso; el refresco automático de la
+// bandeja no. Con el celular bloqueado los timers se pausan: se revisa al volver.
+// Con un conteo a medio llenar (cava, bodega con la pantalla apagada) el plazo
+// sube a INACT_MIN_CONTEO: cerrar borra lo digitado. Al minuto previo avisa.
+const INACT_MIN=10, INACT_MIN_CONTEO=30;
+let ultimaAct=Date.now(), avisoInact=false;
+['pointerdown','keydown','input','touchstart','scroll','wheel'].forEach(ev=>
+  document.addEventListener(ev,()=>{ultimaAct=Date.now();avisoInact=false;},{passive:true,capture:true}));
+function hayDatosSinEnviar(){
+  return Array.from(document.querySelectorAll('#scr-main input, #scr-main textarea'))
+    .some(el=>el.offsetParent!==null&&el.type!=='search'&&el.id!=='srch'&&String(el.value||'').trim()!=='');
+}
+function chequearInactividad(){
+  if(!usr)return;
+  const lim=(hayDatosSinEnviar()?INACT_MIN_CONTEO:INACT_MIN)*60000, t=Date.now()-ultimaAct;
+  if(t>lim){
+    const min=Math.round(lim/60000);
+    logout(true);
+    document.getElementById('lerr').textContent='Sesión cerrada por '+min+' min sin uso. Vuelve a ingresar.';
+  }else if(t>lim-60000&&!avisoInact){
+    avisoInact=true;
+    try{toast('La sesión se cierra en 1 min por inactividad: toca la pantalla para seguir','warn');}catch(e){}
+  }
+}
+setInterval(chequearInactividad,30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)chequearInactividad();});
+
+function logout(forzado){
+  if(usr&&forzado!==true&&!confirm('¿Cerrar la sesión de '+usr.nombre+'?'))return;
   // Limpieza completa: en un celular compartido el siguiente usuario no debe
   // ver los datos del anterior.
   usr=null;pin='';rPin();
@@ -1165,11 +1194,45 @@ function valNota(inpId,hintId,btnId){
 // ---------- POST helper ----------
 // Toda escritura viaja firmada con las credenciales de la sesión;
 // el servidor las valida y decide el rol (la app no es la autoridad).
+// V37: identificación del equipo. Apps Script no le entrega al servidor la IP
+// ni el navegador, así que los manda la app: un código al azar que se genera
+// una vez por navegador (distingue cada celular) y un resumen del modelo.
+function equipoId(){
+  try{
+    let v=localStorage.getItem('hmt_eq');
+    if(!/^EQ-[A-Z0-9]{6}$/.test(v||'')){
+      const abc='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      v='EQ-'+Array.from(crypto.getRandomValues(new Uint8Array(6)),b=>abc[b%32]).join('');
+      localStorage.setItem('hmt_eq',v);
+    }
+    return v;
+  }catch(e){return 'sin-id';}   // modo privado sin almacenamiento
+}
+function equipoDisp(){
+  const ua=navigator.userAgent||'';
+  let so='Otro';
+  if(/iPhone/.test(ua))so='iPhone';else if(/iPad/.test(ua))so='iPad';
+  else if(/Android/.test(ua)){const m=ua.match(/Android [\d.]+;\s*([^;)]+)/);so='Android'+(m&&m[1]&&m[1].trim()!=='K'?' '+m[1].trim():'');}
+  else if(/Windows/.test(ua))so='Windows';else if(/Macintosh/.test(ua))so='Mac';
+  const nav=/SamsungBrowser/.test(ua)?'Samsung':/EdgA?\//.test(ua)?'Edge':/CriOS|Chrome\//.test(ua)?'Chrome':/FxiOS|Firefox\//.test(ua)?'Firefox':/Safari\//.test(ua)?'Safari':'otro';
+  return (so+' · '+nav).slice(0,80);
+}
+function conEquipo(p){p.eq=equipoId();p.disp=equipoDisp();return p;}
+
 async function postOp(payload){
   if(DEMO)return demoPost(payload);
   if(usr)payload.auth={nombre:usr.nombre,pin:usr.pin};
+  conEquipo(payload);
   const r=await fetch(SCRIPT_URL,{method:'POST',body:JSON.stringify(payload)});
-  return await r.json();
+  const j=await r.json();
+  // V37: si el PIN cambió o el usuario se desactivó, cortar la sesión al primer
+  // rechazo. Si no, el refresco cada 75 s seguiría mandando el PIN viejo y en
+  // ~6 min el freno de intentos bloquearía a la persona (y avisaría al Chat).
+  if(usr&&j&&j.status==='error'&&/^(Sesión inválida|Demasiados intentos)/.test(String(j.msg||''))){
+    const m=j.msg;logout(true);
+    document.getElementById('lerr').textContent=/^Sesión/.test(m)?'Tu sesión ya no es válida (¿cambió tu PIN?). Vuelve a ingresar.':m;
+  }
+  return j;
 }
 
 // ============================================================
@@ -2557,7 +2620,7 @@ function renderHist(){
   const el=document.getElementById('hist-list');
   const elQ=document.getElementById('hist-quien');
   document.getElementById('hist-titulo').textContent=
-    (HIST&&HIST.verTodos)?'Bitácora del día — todos':'Mis movimientos de hoy';
+    (HIST&&HIST.verTodos)?'Bitácora de la jornada (corte 06:00) — todos':'Mis movimientos de la jornada';
 
   const ev=(HIST&&HIST.eventos)||[];
   document.getElementById('hist-cnt').textContent=ev.length+' registro(s)';
